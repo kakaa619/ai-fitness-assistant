@@ -35,16 +35,8 @@ export default function App() {
       }
 
       const today = new Date();
-      const start = new Date(
-        today.getFullYear(),
-        today.getMonth(),
-        today.getDate()
-      );
-      const tomorrow = new Date(
-        today.getFullYear(),
-        today.getMonth(),
-        today.getDate() + 1
-      );
+      const start = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+      const tomorrow = new Date(today.getFullYear(), today.getMonth(), today.getDate() + 1);
 
       const { data: foods, error: foodError } = await supabase
         .from("food_entries")
@@ -57,8 +49,7 @@ export default function App() {
 
       setCalories(
         (foods || []).reduce(
-          (sum, item) => sum + Number(item.calories || 0),
-          0
+          (sum, item) => sum + Number(item.calories || 0), 0
         )
       );
 
@@ -70,10 +61,8 @@ export default function App() {
         .limit(1);
 
       if (weightError) throw weightError;
+      if (weights?.length) setWeight(Number(weights[0].weight_kg));
 
-      if (weights?.length) {
-        setWeight(Number(weights[0].weight_kg));
-      }
     } catch (err) {
       console.error(err);
       setError(err.message || "Ошибка подключения");
@@ -82,7 +71,7 @@ export default function App() {
     }
   }
 
-  function handleImage(event) {
+  async function handleImage(event) {
     const file = event.target.files?.[0];
 
     setError("");
@@ -91,27 +80,59 @@ export default function App() {
 
     if (!file) return;
 
-    if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
-      setError("Выбери фото в формате JPG, PNG или WEBP");
+    if (!file.type.startsWith("image/")) {
+      setError("Выбери фотографию");
       return;
     }
 
-    if (file.size > 3.5 * 1024 * 1024) {
-      setError("Фото слишком большое. Максимум 3,5 МБ");
-      return;
+    try {
+      const source = URL.createObjectURL(file);
+
+      const compressedImage = await new Promise((resolve, reject) => {
+        const img = new Image();
+
+        img.onload = () => {
+          const canvas = document.createElement("canvas");
+          const maxSize = 1400;
+
+          let width = img.width;
+          let height = img.height;
+
+          if (width > maxSize || height > maxSize) {
+            const scale = Math.min(maxSize / width, maxSize / height);
+            width = Math.round(width * scale);
+            height = Math.round(height * scale);
+          }
+
+          canvas.width = width;
+          canvas.height = height;
+
+          const ctx = canvas.getContext("2d");
+
+          if (!ctx) {
+            URL.revokeObjectURL(source);
+            reject(new Error("Не удалось обработать фото"));
+            return;
+          }
+
+          ctx.drawImage(img, 0, 0, width, height);
+          resolve(canvas.toDataURL("image/jpeg", 0.75));
+          URL.revokeObjectURL(source);
+        };
+
+        img.onerror = () => {
+          URL.revokeObjectURL(source);
+          reject(new Error("Не удалось прочитать фотографию"));
+        };
+
+        img.src = source;
+      });
+
+      setImage(compressedImage);
+
+    } catch (err) {
+      setError(err.message || "Ошибка обработки фото");
     }
-
-    const reader = new FileReader();
-
-    reader.onload = () => {
-      setImage(reader.result);
-    };
-
-    reader.onerror = () => {
-      setError("Не удалось прочитать фотографию");
-    };
-
-    reader.readAsDataURL(file);
   }
 
   async function analyzeFood() {
@@ -127,9 +148,7 @@ export default function App() {
     try {
       const response = await fetch("/api/analyze-food", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json"
-        },
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ image })
       });
 
@@ -148,6 +167,7 @@ export default function App() {
       }
 
       setFood(result);
+
     } catch (err) {
       console.error(err);
       setError(err.message || "Не удалось проанализировать фото");
@@ -172,6 +192,10 @@ export default function App() {
       const caloriesValue = Number(food.calories);
       const gramsValue = Number(food.amount_grams);
 
+      const proteinValue = Number(food.protein) || 0;
+      const carbsValue = Number(food.carbs) || 0;
+      const fatValue = Number(food.fat) || 0;
+
       if (
         !Number.isFinite(caloriesValue) ||
         caloriesValue < 0 ||
@@ -188,9 +212,9 @@ export default function App() {
           food_name: food.food_name,
           amount_grams: gramsValue,
           calories: caloriesValue,
-          protein: Number(food.protein) || 0,
-          carbs: Number(food.carbs) || 0,
-          fat: Number(food.fat) || 0
+          protein: proteinValue,
+          carbs: carbsValue,
+          fat: fatValue
         });
 
       if (insertError) throw insertError;
@@ -198,7 +222,8 @@ export default function App() {
       setCalories(current => current + caloriesValue);
       setFood(null);
       setImage("");
-      alert("Продукт сохранён в дневнике!");
+      alert("Продукт успешно сохранён!");
+
     } catch (err) {
       console.error(err);
       setError(err.message || "Не удалось сохранить продукт");
@@ -258,7 +283,7 @@ export default function App() {
 
         <input
           type="file"
-          accept="image/jpeg,image/png,image/webp"
+          accept="image/*"
           onChange={handleImage}
         />
 
@@ -276,68 +301,53 @@ export default function App() {
           />
         )}
 
-        <button
-          onClick={analyzeFood}
-          disabled={!image || analyzing}
-        >
-          {analyzing ? "AI анализирует..." : "🤖 Анализировать фото"}
+        <button onClick={analyzeFood} disabled={!image || analyzing}>
+          {analyzing ? "🤖 AI анализирует..." : "Анализировать фото"}
         </button>
 
         {food && (
           <div style={{ marginTop: "20px" }}>
             <h3>Результат анализа</h3>
 
-            <label>Блюдо</label>
+            <label>Название блюда</label>
             <input
               value={food.food_name}
-              onChange={e =>
-                setFood({ ...food, food_name: e.target.value })
-              }
+              onChange={e => setFood({ ...food, food_name: e.target.value })}
             />
 
             <label>Вес порции (г)</label>
             <input
               type="number"
               value={food.amount_grams}
-              onChange={e =>
-                setFood({ ...food, amount_grams: e.target.value })
-              }
+              onChange={e => setFood({ ...food, amount_grams: e.target.value })}
             />
 
             <label>Калории (ккал)</label>
             <input
               type="number"
               value={food.calories}
-              onChange={e =>
-                setFood({ ...food, calories: e.target.value })
-              }
+              onChange={e => setFood({ ...food, calories: e.target.value })}
             />
 
             <label>Белки (г)</label>
             <input
               type="number"
               value={food.protein}
-              onChange={e =>
-                setFood({ ...food, protein: e.target.value })
-              }
+              onChange={e => setFood({ ...food, protein: e.target.value })}
             />
 
             <label>Углеводы (г)</label>
             <input
               type="number"
               value={food.carbs}
-              onChange={e =>
-                setFood({ ...food, carbs: e.target.value })
-              }
+              onChange={e => setFood({ ...food, carbs: e.target.value })}
             />
 
             <label>Жиры (г)</label>
             <input
               type="number"
               value={food.fat}
-              onChange={e =>
-                setFood({ ...food, fat: e.target.value })
-              }
+              onChange={e => setFood({ ...food, fat: e.target.value })}
             />
 
             <button onClick={saveFood} disabled={saving}>
