@@ -7,7 +7,10 @@ export default function App() {
   const [goal] = useState(2000);
   const [weight, setWeight] = useState(92);
   const [loading, setLoading] = useState(true);
+  const [analyzing, setAnalyzing] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [image, setImage] = useState("");
+  const [food, setFood] = useState(null);
   const [error, setError] = useState("");
 
   useEffect(() => {
@@ -16,24 +19,20 @@ export default function App() {
 
   async function initialize() {
     try {
-      let { data: { session }, error: sessionError } =
+      let { data: { session }, error } =
         await supabase.auth.getSession();
 
-      if (sessionError) throw sessionError;
+      if (error) throw error;
 
       if (!session) {
-        const { data, error } =
-          await supabase.auth.signInAnonymously();
-
-        if (error) throw error;
-        session = data.session;
+        const result = await supabase.auth.signInAnonymously();
+        if (result.error) throw result.error;
+        session = result.data.session;
       }
 
       if (!session?.user) {
         throw new Error("Не удалось создать пользователя");
       }
-
-      const userId = session.user.id;
 
       const today = new Date();
       const start = new Date(
@@ -50,23 +49,23 @@ export default function App() {
       const { data: foods, error: foodError } = await supabase
         .from("food_entries")
         .select("calories")
-        .eq("user_id", userId)
+        .eq("user_id", session.user.id)
         .gte("eaten_at", start.toISOString())
         .lt("eaten_at", tomorrow.toISOString());
 
       if (foodError) throw foodError;
 
-      const total = (foods || []).reduce(
-        (sum, item) => sum + Number(item.calories || 0),
-        0
+      setCalories(
+        (foods || []).reduce(
+          (sum, item) => sum + Number(item.calories || 0),
+          0
+        )
       );
-
-      setCalories(total);
 
       const { data: weights, error: weightError } = await supabase
         .from("weight_logs")
         .select("weight_kg")
-        .eq("user_id", userId)
+        .eq("user_id", session.user.id)
         .order("recorded_at", { ascending: false })
         .limit(1);
 
@@ -75,55 +74,134 @@ export default function App() {
       if (weights?.length) {
         setWeight(Number(weights[0].weight_kg));
       }
-
     } catch (err) {
-      console.error("Initialization error:", err);
+      console.error(err);
       setError(err.message || "Ошибка подключения");
     } finally {
       setLoading(false);
     }
   }
 
-  async function addCalories() {
+  function handleImage(event) {
+    const file = event.target.files?.[0];
+
+    setError("");
+    setFood(null);
+    setImage("");
+
+    if (!file) return;
+
+    if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
+      setError("Выбери фото в формате JPG, PNG или WEBP");
+      return;
+    }
+
+    if (file.size > 3.5 * 1024 * 1024) {
+      setError("Фото слишком большое. Максимум 3,5 МБ");
+      return;
+    }
+
+    const reader = new FileReader();
+
+    reader.onload = () => {
+      setImage(reader.result);
+    };
+
+    reader.onerror = () => {
+      setError("Не удалось прочитать фотографию");
+    };
+
+    reader.readAsDataURL(file);
+  }
+
+  async function analyzeFood() {
+    if (!image) {
+      setError("Сначала выбери фотографию еды");
+      return;
+    }
+
+    setAnalyzing(true);
+    setError("");
+    setFood(null);
+
+    try {
+      const response = await fetch("/api/analyze-food", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({ image })
+      });
+
+      const result = await response.json();
+
+      if (!response.ok) {
+        throw new Error(result.error || "Ошибка AI");
+      }
+
+      if (
+        !result.food_name ||
+        !Number.isFinite(Number(result.calories)) ||
+        !Number.isFinite(Number(result.amount_grams))
+      ) {
+        throw new Error("AI вернул неправильные данные");
+      }
+
+      setFood(result);
+    } catch (err) {
+      console.error(err);
+      setError(err.message || "Не удалось проанализировать фото");
+    } finally {
+      setAnalyzing(false);
+    }
+  }
+
+  async function saveFood() {
+    if (!food) return;
+
     setSaving(true);
     setError("");
 
     try {
-      let { data: { session }, error: sessionError } =
+      const { data: { session }, error: sessionError } =
         await supabase.auth.getSession();
 
       if (sessionError) throw sessionError;
+      if (!session?.user) throw new Error("Пользователь не авторизован");
 
-      if (!session) {
-        const { data, error } =
-          await supabase.auth.signInAnonymously();
+      const caloriesValue = Number(food.calories);
+      const gramsValue = Number(food.amount_grams);
 
-        if (error) throw error;
-        session = data.session;
+      if (
+        !Number.isFinite(caloriesValue) ||
+        caloriesValue < 0 ||
+        !Number.isFinite(gramsValue) ||
+        gramsValue <= 0
+      ) {
+        throw new Error("Проверь калории и вес порции");
       }
 
-      if (!session?.user) {
-        throw new Error("Пользователь не авторизован");
-      }
-
-      const { data, error } = await supabase
+      const { error: insertError } = await supabase
         .from("food_entries")
         .insert({
           user_id: session.user.id,
-          food_name: "Тестовое добавление",
-          calories: 100,
-          amount_grams: 100
-        })
-        .select("calories")
-        .single();
+          food_name: food.food_name,
+          amount_grams: gramsValue,
+          calories: caloriesValue,
+          protein: Number(food.protein) || 0,
+          carbs: Number(food.carbs) || 0,
+          fat: Number(food.fat) || 0
+        });
 
-      if (error) throw error;
+      if (insertError) throw insertError;
 
-      setCalories(current => current + Number(data.calories));
-
+      setCalories(current => current + caloriesValue);
+      setFood(null);
+      setImage("");
+      alert("Продукт сохранён в дневнике!");
     } catch (err) {
-      console.error("Save error:", err);
-      setError(err.message || "Не удалось сохранить данные");
+      console.error(err);
+      setError(err.message || "Не удалось сохранить продукт");
     } finally {
       setSaving(false);
     }
@@ -150,7 +228,7 @@ export default function App() {
 
       {error && (
         <section className="card">
-          <p>Ошибка: {error}</p>
+          <p>⚠️ {error}</p>
         </section>
       )}
 
@@ -175,11 +253,98 @@ export default function App() {
       </section>
 
       <section className="card food">
-        <h2>🍎 Дневник питания</h2>
-        <p>Добавляй продукты и следи за калориями.</p>
-        <button onClick={addCalories} disabled={saving}>
-          {saving ? "Сохраняем..." : "+ Добавить 100 ккал"}
+        <h2>📸 AI-анализ еды</h2>
+        <p>Сфотографируй блюдо, и AI оценит его питательность.</p>
+
+        <input
+          type="file"
+          accept="image/jpeg,image/png,image/webp"
+          onChange={handleImage}
+        />
+
+        {image && (
+          <img
+            src={image}
+            alt="Выбранная еда"
+            style={{
+              width: "100%",
+              maxHeight: "280px",
+              objectFit: "cover",
+              borderRadius: "14px",
+              marginTop: "12px"
+            }}
+          />
+        )}
+
+        <button
+          onClick={analyzeFood}
+          disabled={!image || analyzing}
+        >
+          {analyzing ? "AI анализирует..." : "🤖 Анализировать фото"}
         </button>
+
+        {food && (
+          <div style={{ marginTop: "20px" }}>
+            <h3>Результат анализа</h3>
+
+            <label>Блюдо</label>
+            <input
+              value={food.food_name}
+              onChange={e =>
+                setFood({ ...food, food_name: e.target.value })
+              }
+            />
+
+            <label>Вес порции (г)</label>
+            <input
+              type="number"
+              value={food.amount_grams}
+              onChange={e =>
+                setFood({ ...food, amount_grams: e.target.value })
+              }
+            />
+
+            <label>Калории (ккал)</label>
+            <input
+              type="number"
+              value={food.calories}
+              onChange={e =>
+                setFood({ ...food, calories: e.target.value })
+              }
+            />
+
+            <label>Белки (г)</label>
+            <input
+              type="number"
+              value={food.protein}
+              onChange={e =>
+                setFood({ ...food, protein: e.target.value })
+              }
+            />
+
+            <label>Углеводы (г)</label>
+            <input
+              type="number"
+              value={food.carbs}
+              onChange={e =>
+                setFood({ ...food, carbs: e.target.value })
+              }
+            />
+
+            <label>Жиры (г)</label>
+            <input
+              type="number"
+              value={food.fat}
+              onChange={e =>
+                setFood({ ...food, fat: e.target.value })
+              }
+            />
+
+            <button onClick={saveFood} disabled={saving}>
+              {saving ? "Сохраняем..." : "Сохранить в дневник"}
+            </button>
+          </div>
+        )}
       </section>
 
       <section className="card ai">
