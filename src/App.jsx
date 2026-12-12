@@ -11,87 +11,105 @@ export default function App() {
   const [error, setError] = useState("");
 
   useEffect(() => {
-    async function initialize() {
-      try {
-        let { data: { session }, error: sessionError } =
-          await supabase.auth.getSession();
-
-        if (sessionError) throw sessionError;
-
-        if (!session) {
-          const { data, error: signInError } =
-            await supabase.auth.signInAnonymously();
-
-          if (signInError) throw signInError;
-          session = data.session;
-        }
-
-        const userId = session.user.id;
-
-        const now = new Date();
-        const start = new Date(
-          now.getFullYear(),
-          now.getMonth(),
-          now.getDate()
-        );
-        const end = new Date(
-          now.getFullYear(),
-          now.getMonth(),
-          now.getDate() + 1
-        );
-
-        const { data: foods, error: foodError } = await supabase
-          .from("food_entries")
-          .select("calories")
-          .eq("user_id", userId)
-          .gte("eaten_at", start.toISOString())
-          .lt("eaten_at", end.toISOString());
-
-        if (foodError) throw foodError;
-
-        const total = (foods || []).reduce(
-          (sum, item) => sum + Number(item.calories || 0),
-          0
-        );
-
-        setCalories(total);
-
-        const { data: weights, error: weightError } = await supabase
-          .from("weight_logs")
-          .select("weight_kg")
-          .eq("user_id", userId)
-          .order("recorded_at", { ascending: false })
-          .limit(1);
-
-        if (weightError) throw weightError;
-
-        if (weights && weights.length > 0) {
-          setWeight(Number(weights[0].weight_kg));
-        }
-      } catch (err) {
-        console.error(err);
-        setError(err.message || "Ошибка подключения");
-      } finally {
-        setLoading(false);
-      }
-    }
-
     initialize();
   }, []);
+
+  async function initialize() {
+    try {
+      let { data: { session }, error: sessionError } =
+        await supabase.auth.getSession();
+
+      if (sessionError) throw sessionError;
+
+      if (!session) {
+        const { data, error } =
+          await supabase.auth.signInAnonymously();
+
+        if (error) throw error;
+        session = data.session;
+      }
+
+      if (!session?.user) {
+        throw new Error("Не удалось создать пользователя");
+      }
+
+      const userId = session.user.id;
+
+      const today = new Date();
+      const start = new Date(
+        today.getFullYear(),
+        today.getMonth(),
+        today.getDate()
+      );
+      const tomorrow = new Date(
+        today.getFullYear(),
+        today.getMonth(),
+        today.getDate() + 1
+      );
+
+      const { data: foods, error: foodError } = await supabase
+        .from("food_entries")
+        .select("calories")
+        .eq("user_id", userId)
+        .gte("eaten_at", start.toISOString())
+        .lt("eaten_at", tomorrow.toISOString());
+
+      if (foodError) throw foodError;
+
+      const total = (foods || []).reduce(
+        (sum, item) => sum + Number(item.calories || 0),
+        0
+      );
+
+      setCalories(total);
+
+      const { data: weights, error: weightError } = await supabase
+        .from("weight_logs")
+        .select("weight_kg")
+        .eq("user_id", userId)
+        .order("recorded_at", { ascending: false })
+        .limit(1);
+
+      if (weightError) throw weightError;
+
+      if (weights?.length) {
+        setWeight(Number(weights[0].weight_kg));
+      }
+
+    } catch (err) {
+      console.error("Initialization error:", err);
+      setError(err.message || "Ошибка подключения");
+    } finally {
+      setLoading(false);
+    }
+  }
 
   async function addCalories() {
     setSaving(true);
     setError("");
 
     try {
-      const { data: { user } } = await supabase.auth.getUser();
+      let { data: { session }, error: sessionError } =
+        await supabase.auth.getSession();
 
-      if (!user) throw new Error("Пользователь не авторизован");
+      if (sessionError) throw sessionError;
+
+      if (!session) {
+        const { data, error } =
+          await supabase.auth.signInAnonymously();
+
+        if (error) throw error;
+        session = data.session;
+      }
+
+      if (!session?.user) {
+        throw new Error("Пользователь не авторизован");
+      }
 
       const { data, error } = await supabase
         .from("food_entries")
         .insert({
-          user_id: user.id,
+          user_id: session.user.id,
           food_name: "Тестовое добавление",
           calories: 100,
           amount_grams: 100
@@ -102,8 +120,9 @@ export default function App() {
       if (error) throw error;
 
       setCalories(current => current + Number(data.calories));
+
     } catch (err) {
-      console.error(err);
+      console.error("Save error:", err);
       setError(err.message || "Не удалось сохранить данные");
     } finally {
       setSaving(false);
